@@ -2,6 +2,8 @@ import { Scene } from 'phaser';
 import { bindResize, coverImage } from '../layout';
 import { createMenuFrames, loadMenuAssets } from '../menu';
 import { loadUiAudioAssets } from '../audio';
+import { pickPkLevels } from '../pkRound';
+import type { SpotData } from './Game';
 
 export class Preloader extends Scene
 {
@@ -47,8 +49,25 @@ export class Preloader extends Scene
     create ()
     {
         createMenuFrames(this);
-        const data = this.cache.json.get('spot-diff') as { levels?: { id: number; a: string; b: string }[] } | undefined;
-        const levels = data?.levels ?? [];
+        const data = this.cache.json.get('spot-diff') as SpotData | undefined;
+        const roomId = this.registry.get('spotPkRoomId') as string | undefined;
+        let levels = data?.levels ?? [];
+        if (roomId)
+        {
+            try
+            {
+                levels = pickPkLevels(levels, roomId);
+                if (levels.some(level => !level.a || !level.b || !level.points?.length))
+                {
+                    throw new Error('PK 图片组缺少图片或答案。');
+                }
+            }
+            catch (error)
+            {
+                this.game.events.emit('spot-pk-error', error);
+                return;
+            }
+        }
 
         if (levels.length === 0)
         {
@@ -64,7 +83,18 @@ export class Preloader extends Scene
 
         this.load.once('complete', () =>
         {
-            this.scene.start('MainMenu');
+            if (!roomId)
+            {
+                this.scene.start('MainMenu');
+                return;
+            }
+
+            if (levels.some(({ id }) => !this.textures.exists(`diff-${id}A`) || !this.textures.exists(`diff-${id}B`)))
+            {
+                this.game.events.emit('spot-pk-error', new Error('PK 图片加载失败。'));
+                return;
+            }
+            this.scene.start('Game', { pkLevels: levels });
         });
         this.load.start();
     }

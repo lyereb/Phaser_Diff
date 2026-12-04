@@ -13,13 +13,15 @@ export class RoundChallenge
 {
     private penaltyMs = 0;
     private nextClickAt = 0;
-    private frozenRemainingMs = ROUND_RULES.durationMs as number;
+    private mistakeCooldownUntil = 0;
+    private frozenRemainingMs: number;
     private currentStatus: RoundStatus = 'playing';
     private pausedAt: number | null = null;
     private pausedDurationMs = 0;
 
-    constructor (private readonly startedAt: number)
+    constructor (private readonly startedAt: number, readonly durationMs: number = ROUND_RULES.durationMs)
     {
+        this.frozenRemainingMs = durationMs;
     }
 
     get status (): RoundStatus
@@ -52,6 +54,7 @@ export class RoundChallenge
 
         const duration = Math.max(0, now - this.pausedAt);
         this.pausedDurationMs += duration;
+        this.mistakeCooldownUntil += duration;
 
         if (this.nextClickAt > 0)
         {
@@ -70,7 +73,7 @@ export class RoundChallenge
         }
 
         const elapsed = Math.max(0, (this.pausedAt ?? now) - this.startedAt - this.pausedDurationMs);
-        return Math.max(0, ROUND_RULES.durationMs - elapsed - this.penaltyMs);
+        return Math.max(0, this.durationMs - elapsed - this.penaltyMs);
     }
 
     tick (now: number): RoundStatus
@@ -87,13 +90,24 @@ export class RoundChallenge
     /** One gate shared by both photos, so alternating photos or fingers cannot bypass the cooldown. */
     attempt (now: number)
     {
-        if (this.isPaused || this.tick(now) !== 'playing' || now < this.nextClickAt)
+        if (this.isPaused || this.tick(now) !== 'playing' ||
+            now < Math.max(this.nextClickAt, this.mistakeCooldownUntil))
         {
             return false;
         }
 
         this.nextClickAt = now + ROUND_RULES.clickCooldownMs;
         return true;
+    }
+
+    cooldownAfterMistake (now: number, durationMs: number)
+    {
+        this.mistakeCooldownUntil = now + durationMs;
+    }
+
+    remainingMistakeCooldownMs (now: number)
+    {
+        return Math.max(0, this.mistakeCooldownUntil - (this.pausedAt ?? now));
     }
 
     penalize (now: number)

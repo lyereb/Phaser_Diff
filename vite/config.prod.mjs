@@ -8,7 +8,7 @@ const HM_IDS = {
 const packTarget = process.env.PACK_TARGET;
 const hmId = HM_IDS[packTarget];
 
-if (!hmId) {
+if (packTarget && !hmId) {
     throw new Error('PACK_TARGET must be test or prod. Double-click 打包.cmd and choose an environment.');
 }
 
@@ -41,7 +41,7 @@ const phasermsg = () => {
     return {
         name: 'phasermsg',
         buildStart() {
-            process.stdout.write(`Building for ${packTarget}...\n`);
+            process.stdout.write(`Building${packTarget ? ` for ${packTarget}` : ''}...\n`);
         },
         buildEnd() {
             process.stdout.write("Build finished.\n");
@@ -74,8 +74,5 @@ export default defineConfig({
     server: {
         port: 8080
     },
-    plugins: [
-        baiduAnalytics(),
-        phasermsg()
-    ]
+    plugins: [hmId && baiduAnalytics(), phasermsg()]
 });

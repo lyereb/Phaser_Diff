@@ -5,6 +5,9 @@ import { applyAudioSettings } from '../audio';
 import { attachSpotDebug } from '../spotDebug';
 import { ParkBackdrop, drawCreamPanel, drawStar } from '../parkTheme';
 import { RoundChallenge, ROUND_RULES } from '../roundChallenge';
+import { PK_DURATION_MS, PK_WRONG_CLICK_COOLDOWN_MS, shuffle } from '../pkRound';
+
+const PK_MISTAKE_HINT = `点错后冷却 ${PK_WRONG_CLICK_COOLDOWN_MS / 1000} 秒`;
 
 interface SpotPoint
 {
@@ -22,29 +25,16 @@ interface SpotLevel
     points: SpotPoint[];
 }
 
-interface SpotData
+export interface SpotData
 {
     levels: SpotLevel[];
-}
-
-function shuffle (list: number[])
-{
-    const copy = list.slice();
-
-    for (let index = copy.length - 1; index > 0; index--)
-    {
-        const swap = Math.floor(Math.random() * (index + 1));
-        const current = copy[index];
-        copy[index] = copy[swap];
-        copy[swap] = current;
-    }
-
-    return copy;
 }
 
 export class Game extends Scene
 {
     private level: SpotLevel;
+    private pkLevels?: SpotLevel[];
+    private onPkFinish?: (score: number) => void;
     private found = new Set<number>();
     private advancing = false;
     private round: RoundChallenge;
@@ -68,17 +58,27 @@ export class Game extends Scene
     private menuLabel: Phaser.GameObjects.Text;
     private menuButton: Phaser.GameObjects.Zone;
     private pausedBgm = false;
-    private debugPanel: DebugPanel;
+    private debugPanel?: DebugPanel;
 
     constructor ()
     {
         super('Game');
     }
 
-    create (data: { retryLevelId?: number } = {})
+    create (data: { retryLevelId?: number; pkLevels?: SpotLevel[] } = {})
     {
-        const answers = this.cache.json.get('spot-diff') as SpotData;
-        this.level = this.takeLevel(answers.levels, data.retryLevelId);
+        this.pkLevels = data.pkLevels;
+        this.onPkFinish = undefined;
+        if (this.pkLevels)
+        {
+            this.stageNumber = 1;
+            this.level = this.pkLevels[0];
+        }
+        else
+        {
+            const answers = this.cache.json.get('spot-diff') as SpotData;
+            this.level = this.takeLevel(answers.levels, data.retryLevelId);
+        }
         // Phaser retains scene data on starts without a new payload. Consume retry only once.
         this.sys.settings.data = {};
         this.found.clear();
@@ -86,7 +86,12 @@ export class Game extends Scene
         this.advancing = false;
         this.penaltyFlashUntil = 0;
         this.pausedBgm = false;
-        this.round = new RoundChallenge(performance.now());
+        const now = performance.now();
+        this.round = new RoundChallenge(now, this.pkLevels ? PK_DURATION_MS : ROUND_RULES.durationMs);
+        if (this.pkLevels)
+        {
+            this.round.pause(now);
+        }
 
         this.cameras.main.setBackgroundColor(0xffe7cf);
         this.backdrop = new ParkBackdrop(this, true);
@@ -106,16 +111,19 @@ export class Game extends Scene
             strokeThickness: 4
         };
 
-        this.levelText = this.add.text(0, 0, `第${this.stageNumber}关`, labelStyle).setOrigin(0.5);
+        this.levelText = this.add.text(0, 0, this.stageTitle(), labelStyle).setOrigin(0.5);
         this.progress = this.add.graphics();
         this.timeBar = this.add.graphics();
-        this.timeText = this.add.text(0, 0, '01:00', {
+        this.timeText = this.add.text(0, 0, '', {
             fontFamily: 'Arial, "Microsoft YaHei", sans-serif',
             fontSize: 27,
             fontStyle: 'bold',
             color: '#677c36'
         }).setOrigin(0.5);
-        this.hint = this.add.text(0, 0, `点错扣${ROUND_RULES.wrongPenaltyMs / 1000}秒 · 请先观察再点击`, {
+        const hint = this.pkLevels
+            ? PK_MISTAKE_HINT
+            : `点错扣${ROUND_RULES.wrongPenaltyMs / 1000}秒 · 请先观察再点击`;
+        this.hint = this.add.text(0, 0, hint, {
             fontFamily: 'Arial, "Microsoft YaHei", sans-serif',
             fontSize: 22,
             color: '#677c36',
@@ -124,26 +132,48 @@ export class Game extends Scene
             align: 'center'
         }).setOrigin(0.5);
 
-        this.menuDecoration = this.add.graphics().setDepth(1500);
-        this.menuLabel = this.add.text(0, 0, '菜单', {
-            fontFamily: 'Arial, "Microsoft YaHei", sans-serif',
-            fontSize: 28,
-            fontStyle: 'bold',
-            color: '#945622'
-        }).setOrigin(0.5).setDepth(1501);
-        this.menuButton = this.add.zone(0, 0, 152, 76)
-            .setInteractive().setData('ui', true).setDepth(1502);
-        this.menuButton.on('pointerdown', () => this.openPauseMenu());
+        if (!this.pkLevels)
+        {
+            this.menuDecoration = this.add.graphics().setDepth(1500);
+            this.menuLabel = this.add.text(0, 0, '菜单', {
+                fontFamily: 'Arial, "Microsoft YaHei", sans-serif',
+                fontSize: 28,
+                fontStyle: 'bold',
+                color: '#945622'
+            }).setOrigin(0.5).setDepth(1501);
+            this.menuButton = this.add.zone(0, 0, 152, 76)
+                .setInteractive().setData('ui', true).setDepth(1502);
+            this.menuButton.on('pointerdown', () => this.openPauseMenu());
+            this.ensureBgm();
+            this.debugPanel = attachSpotDebug(this);
+        }
 
         this.imageA.setInteractive();
         this.imageB.setInteractive();
         this.imageA.on('pointerdown', (pointer: Phaser.Input.Pointer) => this.tryHit(this.imageA, pointer));
         this.imageB.on('pointerdown', (pointer: Phaser.Input.Pointer) => this.tryHit(this.imageB, pointer));
 
-        this.ensureBgm();
-        this.debugPanel = attachSpotDebug(this);
         this.layout();
         bindResize(this, () => this.layout());
+        if (this.pkLevels)
+        {
+            this.game.events.emit('spot-pk-ready', this);
+        }
+    }
+
+    startPk (onFinish: (score: number) => void)
+    {
+        if (!this.pkLevels || !this.round.resume(performance.now()))
+        {
+            throw new Error('PK 场景未就绪。');
+        }
+        this.onPkFinish = onFinish;
+        this.ensureBgm();
+    }
+
+    private stageTitle ()
+    {
+        return this.pkLevels ? `第 ${this.stageNumber} / ${this.pkLevels.length} 组` : `第${this.stageNumber}关`;
     }
 
     update ()
@@ -182,7 +212,7 @@ export class Game extends Scene
         }
 
         this.drawTimeBar(now);
-        this.debugPanel.close();
+        this.debugPanel?.close();
         const bgm = this.sound.get('bgm-spot');
         this.pausedBgm = Boolean(bgm?.isPlaying);
 
@@ -302,7 +332,6 @@ export class Game extends Scene
         const minRadius = image.displayWidth * 0.06;
         let bestIndex = -1;
         let bestDistance = Number.POSITIVE_INFINITY;
-        let hitFound = false;
 
         for (let index = 0; index < this.level.points.length; index++)
         {
@@ -314,19 +343,13 @@ export class Game extends Scene
 
             if (distance <= radius * radius && distance < bestDistance)
             {
-                if (this.found.has(index))
-                {
-                    hitFound = true;
-                    continue;
-                }
-
                 bestDistance = distance;
                 bestIndex = index;
             }
         }
 
         // Re-tapping an already marked difference is harmless, not an error.
-        if (bestIndex < 0 && hitFound)
+        if (this.found.has(bestIndex))
         {
             return;
         }
@@ -350,19 +373,41 @@ export class Game extends Scene
 
         if (this.found.size === this.level.points.length)
         {
-            this.finishLevel();
+            this.finishLevel(now);
         }
     }
 
-    private finishLevel ()
+    private finishLevel (now: number)
     {
-        if (!this.round.complete(performance.now()))
+        const next = this.pkLevels?.[this.stageNumber];
+        if (next)
+        {
+            this.stageNumber++;
+            this.level = next;
+            this.found.clear();
+            this.tweens.killTweensOf(this.rings);
+            this.rings = [];
+            this.penaltyFlashUntil = 0;
+            this.imageA.setTexture(`diff-${next.id}A`);
+            this.imageB.setTexture(`diff-${next.id}B`);
+            this.levelText.setText(this.stageTitle());
+            this.layout();
+            return;
+        }
+
+        if (!this.round.complete(now))
         {
             this.failLevel();
             return;
         }
 
         this.advancing = true;
+        if (this.pkLevels)
+        {
+            this.onPkFinish?.(Math.floor(PK_DURATION_MS - this.round.remainingMs(now)));
+            return;
+        }
+
         this.layout();
 
         this.time.delayedCall(650, () =>
@@ -382,6 +427,12 @@ export class Game extends Scene
         }
 
         this.advancing = true;
+        if (this.pkLevels)
+        {
+            this.onPkFinish?.(PK_DURATION_MS);
+            return;
+        }
+
         this.scene.start('GameOver', {
             levelId: this.level.id,
             stageNumber: this.stageNumber,
@@ -392,14 +443,21 @@ export class Game extends Scene
 
     private showWrongClick (pointer: Phaser.Input.Pointer, now: number)
     {
-        const status = this.round.penalize(now);
+        if (this.pkLevels)
+        {
+            this.round.cooldownAfterMistake(now, PK_WRONG_CLICK_COOLDOWN_MS);
+        }
+        else
+        {
+            this.round.penalize(now);
+        }
         this.penaltyFlashUntil = now + 700;
         this.drawTimeBar(now);
 
         const feedback = this.add.text(
             Math.max(85, Math.min(this.scale.width - 85, pointer.x)),
             Math.max(40, pointer.y - 25),
-            `×  -${ROUND_RULES.wrongPenaltyMs / 1000}秒`,
+            this.pkLevels ? '×' : `×  -${ROUND_RULES.wrongPenaltyMs / 1000}秒`,
             {
                 fontFamily: 'Arial, "Microsoft YaHei", sans-serif',
                 fontSize: 30,
@@ -419,7 +477,7 @@ export class Game extends Scene
             onComplete: () => feedback.destroy()
         });
 
-        if (status === 'lost')
+        if (this.round.status === 'lost')
         {
             this.failLevel();
         }
@@ -476,8 +534,11 @@ export class Game extends Scene
         this.hint.setPosition(centerX, timerTop + timerHeight + ruleHeight / 2 + 3);
 
         this.drawRings();
-        this.layoutMenuButton(width);
-        this.debugPanel.layout(width, height, 174);
+        if (!this.pkLevels)
+        {
+            this.layoutMenuButton(width);
+            this.debugPanel?.layout(width, height, 174);
+        }
     }
 
     private layoutMenuButton (width: number)
@@ -500,7 +561,7 @@ export class Game extends Scene
     {
         const { x, y, width, height } = this.timeBarBounds;
         const remaining = this.round.remainingMs(now);
-        const fraction = remaining / ROUND_RULES.durationMs;
+        const fraction = remaining / this.round.durationMs;
         const urgent = remaining <= ROUND_RULES.warningMs;
         const color = urgent ? 0xde6751 : remaining <= 20_000 ? 0xe8ad42 : 0x91bd5b;
         const seconds = Math.ceil(remaining / 1000);
@@ -508,6 +569,13 @@ export class Game extends Scene
         const secondsText = String(seconds % 60).padStart(2, '0');
         this.timeText.setText(`${minutesText}:${secondsText}`);
         this.timeText.setColor(urgent || now < this.penaltyFlashUntil ? '#c35443' : '#677c36');
+        if (this.pkLevels)
+        {
+            const cooldownSeconds = Math.ceil(this.round.remainingMistakeCooldownMs(now) / 1000);
+            this.hint.setText(cooldownSeconds > 0
+                ? `点击冷却 · ${cooldownSeconds} 秒`
+                : PK_MISTAKE_HINT);
+        }
 
         const graphics = this.timeBar;
         graphics.clear();

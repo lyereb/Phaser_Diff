@@ -36,14 +36,19 @@ const config: Phaser.Types.Core.GameConfig = {
     ]
 };
 
-const StartGame = (parent: string) => {
+const StartGame = (parent: HTMLElement | string, pkRoomId?: string) => {
 
-    const game = new Game({ ...config, parent });
-
-    window.visualViewport?.addEventListener('resize', () =>
-    {
-        game.scale.refresh();
+    const game = new Game({
+        ...config,
+        parent,
+        callbacks: {
+            preBoot: instance => instance.registry.set('spotPkRoomId', pkRoomId)
+        }
     });
+
+    const refreshScale = () => game.scale.refresh();
+    window.visualViewport?.addEventListener('resize', refreshScale);
+    game.events.once('destroy', () => window.visualViewport?.removeEventListener('resize', refreshScale));
 
     return game;
 

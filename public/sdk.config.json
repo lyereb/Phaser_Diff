@@ -1,0 +1,10 @@
+{
+    "version": "1.00",
+    "orientation": "portrait",
+    "title": "大家来找茬",
+    "lobby": {
+        "mode": "duel",
+        "rules": "两人挑战同样的三组图，共限时 120 秒。\n找齐一组会自动换图，三组全部找齐者用时越短越优。\n点错后 3 秒内无法点击图片，对局计时继续。\n超时未找齐按 02:00 结算。",
+        "iconUrl": "./favicon.png"
+    }
+}
